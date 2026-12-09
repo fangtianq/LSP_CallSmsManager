@@ -98,7 +98,13 @@ public final class DirectEngine implements Engine {
 
     @Override
     public int update(Context ctx, Target target, ContentValues values, Filter filter) throws Exception {
-        return ctx.getContentResolver().update(Uri.parse(target.uri), values,
+        int n = ctx.getContentResolver().update(Uri.parse(target.uri), values,
                 filter.selection(target), filter.args(target));
+        // 0 行 = 条件没命中（provider 可能加了 sub_id 之类的过滤），不能当成功，
+        // 交给 Router 换下一个通道
+        if (n == 0) {
+            throw new IllegalStateException("contentResolver.update 返回 0 行");
+        }
+        return n;
     }
 }

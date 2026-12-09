@@ -178,7 +178,13 @@ public final class ModuleEngine implements Engine {
         if (!Json.isOk(r)) {
             throw new IllegalStateException(Json.errorOf(r));
         }
-        return Json.optInt(r, "count", 0);
+        int n = Json.optInt(r, "count", 0);
+        // 0 行 = 条件没命中（provider 可能加了 sub_id 之类的过滤），不能当成功，
+        // 交给 Router 换下一个通道
+        if (n == 0) {
+            throw new IllegalStateException("provider 只更新了 0 行（可能被 sub_id 过滤）");
+        }
+        return n;
     }
 
     private static Intent baseIntent(Target target, String op) {

@@ -103,22 +103,50 @@ public final class RootEngine implements Engine {
 
     @Override
     public int delete(Context ctx, Target target, Filter filter) throws Exception {
-        // 先数一遍：content delete 不回显条数，只能自己查
+        // 先数一遍：content delete 不回显条数，只能自己查；删完再数一遍确认真的没了
         int before = count(ctx, target, filter);
+        if (before == 0) {
+            return 0;
+        }
         // 单条按 _id 定位时用带 id 的 URI，理由同 update（绕开 Bundle 版 where）
         boolean byIdOnly = byIdOnly(filter);
-        StringBuilder sb = new StringBuilder(CONTENT).append(" delete");
-        sb.append(" --uri ").append(shq(byIdOnly ? target.uri + "/" + filter.id : target.uri));
         String sel = filter.literalSelection(target);
-        if (sel != null && !byIdOnly) {
-            sb.append(" --where ").append(shq(sel));
-        }
-        Logs.d("root delete: " + sb);
-        Shell.Out out = Shell.execRoot(sb.toString(), 20000);
+        String cmd = buildDelete(byIdOnly ? target.uri + "/" + filter.id : target.uri,
+                byIdOnly ? null : sel);
+        Logs.d("root delete: " + cmd);
+        Shell.Out out = Shell.execRoot(cmd, 20000);
         if (!out.ok()) {
             throw new IllegalStateException("content delete 失败: " + firstLines(out.text));
         }
-        return before;
+        if (count(ctx, target, filter) == 0) {
+            return before;
+        }
+
+        // 和 update 同一个坑：SmsProvider 会在 where 后面 AND `sub_id IN (…)`，
+        // sub_id 为 NULL / 老卡的记录删不掉，但命令照样「成功」。
+        if (sel != null) {
+            String bypass = sel + ") OR (" + sel;
+            String cmd2 = buildDelete(target.uri, bypass);
+            Logs.d("root delete(retry): " + cmd2);
+            Shell.Out out2 = Shell.execRoot(cmd2, 20000);
+            if (!out2.ok()) {
+                throw new IllegalStateException("content delete 失败: " + firstLines(out2.text));
+            }
+            if (count(ctx, target, filter) == 0) {
+                return before;
+            }
+        }
+        throw new IllegalStateException("delete 执行了但记录还在（provider 未放行）"
+                + diagnose(target, filter.id));
+    }
+
+    private static String buildDelete(String uri, String where) {
+        StringBuilder sb = new StringBuilder(CONTENT).append(" delete");
+        sb.append(" --uri ").append(shq(uri));
+        if (where != null) {
+            sb.append(" --where ").append(shq(where));
+        }
+        return sb.toString();
     }
 
     @Override
@@ -133,19 +161,74 @@ public final class RootEngine implements Engine {
             return 0;
         }
 
+        // 用来判定「真的落库了」的列：优先正文，其次号码。
+        // 不要因为正文太长就退化成号码——号码本来就没变，回读必然命中，会造出「假成功」。
+        String verifyCol = null;
+        String verifyVal = null;
+        for (String col : new String[]{target.textColumn, target.numberColumn}) {
+            if (col == null) {
+                continue;
+            }
+            Object v = values.get(col);
+            if (v instanceof String && ((String) v).length() <= 4000) {
+                verifyCol = col;
+                verifyVal = (String) v;
+                break;
+            }
+        }
+
         // 按单条 _id 定位时改用 `content://sms/<id>`：Android 11+ 的 content update 会把
         // --where 塞进 extras 的 QUERY_ARG_SQL_SELECTION 走 Bundle 版 update，
         // 部分 provider 对这条新通道支持不好，表现为「命令成功但一条没改」。
         // 带 id 的 URI 走的是 provider 自己最熟的路径，不需要 where。
         boolean byIdOnly = byIdOnly(filter);
-        String uriArg = byIdOnly ? target.uri + "/" + filter.id : target.uri;
+        String cmd = buildUpdate(byIdOnly ? target.uri + "/" + filter.id : target.uri,
+                values, byIdOnly ? null : sel);
+        Logs.d("root update: " + cmd);
+        Shell.Out out = Shell.execRoot(cmd, 20000);
+        if (!out.ok()) {
+            throw new IllegalStateException("content update 失败: " + firstLines(out.text));
+        }
+        if (verifyCol == null) {
+            return before;
+        }
+        int hit = filter.id != null ? countMatching(target, filter.id, verifyCol, verifyVal) : -1;
+        if (hit > 0) {
+            return before;
+        }
+        // 命中了旧值（说明这条记录确实存在、只是没改）
+        if (hit == 0) {
+            Logs.d("root update: 新值没落库，改用 bypass where 重试（" + verifyCol + "）");
 
+            // SmsProvider.update/delete 会在 where 后面再 AND 一段
+            // `sub_id IN (当前用户可用 subId…)`（见 ProviderUtil.getSelectionBySubIds）。
+            // 记录 sub_id 是 NULL / 属于已拔掉的卡时，_id 明明命中也会被这段筛掉，
+            // 表现就是「命令成功、更新 0 行、也不报错」。
+            // 这里提前闭合括号把它短路：(_id=1) OR (_id=1) AND (sub_id IN (…))
+            // —— AND 优先级高于 OR，等于只按 _id 命中，其它记录不受影响。
+            String bypass = sel + ") OR (" + sel;
+            String cmd2 = buildUpdate(target.uri, values, bypass);
+            Logs.d("root update(retry): " + cmd2);
+            Shell.Out out2 = Shell.execRoot(cmd2, 20000);
+            if (!out2.ok()) {
+                throw new IllegalStateException("content update 失败: " + firstLines(out2.text)
+                        + diagnose(target, filter.id));
+            }
+            int hit2 = filter.id != null
+                    ? countMatching(target, filter.id, verifyCol, verifyVal) : -1;
+            if (hit2 > 0) {
+                return before;
+            }
+        }
+        throw new IllegalStateException("update 执行了但新值没落库（" + verifyCol + " 仍是旧值）"
+                + diagnose(target, filter.id) + "，可到「日志」看 root update 完整命令");
+    }
+
+    /** 拼一条 `content update`；where 为 null 时用带 id 的 URI 定位 */
+    private static String buildUpdate(String uri, ContentValues values, String where) {
         StringBuilder sb = new StringBuilder(CONTENT).append(" update");
-        sb.append(" --uri ").append(shq(uriArg));
+        sb.append(" --uri ").append(shq(uri));
         int n = 0;
-        // 挑一个字符串列做回读校验（优先正文，其次号码）
-        String verifyCol = null;
-        String verifyVal = null;
         for (Map.Entry<String, Object> e : values.valueSet()) {
             Object v = e.getValue();
             if (v == null) {
@@ -166,35 +249,39 @@ public final class RootEngine implements Engine {
             }
             sb.append(" --bind ").append(shq(e.getKey() + ":" + type + ":" + v));
             n++;
-            if (v instanceof String && verifyCol == null
-                    && (e.getKey().equals(target.textColumn) || e.getKey().equals(target.numberColumn))
-                    && ((String) v).length() <= 200) {
-                verifyCol = e.getKey();
-                verifyVal = (String) v;
-            }
         }
         if (n == 0) {
             throw new IllegalArgumentException("没有可修改的字段");
         }
-        if (!byIdOnly) {
-            sb.append(" --where ").append(shq(sel));
+        if (where != null) {
+            sb.append(" --where ").append(shq(where));
         }
-        Logs.d("root update: " + sb);
-        Shell.Out out = Shell.execRoot(sb.toString(), 20000);
-        if (!out.ok()) {
-            throw new IllegalStateException("content update 失败: " + firstLines(out.text));
-        }
+        return sb.toString();
+    }
 
-        // 回读校验：content update 既不打影响行数也不报错，只能自己确认真的落库了。
-        // 查询失败时返回 -1，不误判为「没写进去」。
-        if (filter.id != null && verifyCol != null) {
-            int hit = countMatching(target, filter.id, verifyCol, verifyVal);
-            if (hit == 0) {
-                throw new IllegalStateException("update 执行了但新值没落库（" + verifyCol
-                        + " 仍是旧值），可到「日志」看 root update 完整命令");
-            }
+    /**
+     * 失败时把这条记录的 sub_id 带出来：短信 provider 的写操作会被
+     * 「sub_id 属于当前用户可用卡」的条件过滤，sub_id 为 NULL / 老卡时必然写不进去。
+     * 老 ROM / 迁移过来的记录、部分自定义 ROM 上很常见。
+     */
+    private static String diagnose(Target target, Long id) {
+        if (id == null || target != Target.SMS) {
+            return "";
         }
-        return before;
+        try {
+            StringBuilder sb = new StringBuilder(CONTENT).append(" query");
+            sb.append(" --uri ").append(shq(target.uri));
+            sb.append(" --projection ").append(shq("_id:sub_id"));
+            sb.append(" --where ").append(shq("_id = " + id));
+            Shell.Out out = Shell.execRoot(sb.toString(), 20000);
+            String t = out.text == null ? "" : out.text.trim();
+            if (t.isEmpty()) {
+                return "（诊断：查不到该记录）";
+            }
+            return "（诊断：该记录 " + firstLines(t) + "）";
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     /** 数「_id 且某列 = 期望值」的行数，用于确认 update 真的生效；查询失败返回 -1 */
