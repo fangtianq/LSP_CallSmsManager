@@ -69,29 +69,7 @@ public final class RootEngine implements Engine {
     public long insert(Context ctx, Target target, ContentValues values) throws Exception {
         StringBuilder sb = new StringBuilder(CONTENT).append(" insert");
         sb.append(" --uri ").append(shq(target.uri));
-        int n = 0;
-        for (Map.Entry<String, Object> e : values.valueSet()) {
-            Object v = e.getValue();
-            if (v == null) {
-                continue;
-            }
-            char type;
-            if (v instanceof Integer) {
-                type = 'i';
-            } else if (v instanceof Long) {
-                type = 'l';
-            } else if (v instanceof Double || v instanceof Float) {
-                type = 'd';
-            } else if (v instanceof Boolean) {
-                type = 'i';
-                v = ((Boolean) v) ? 1 : 0;
-            } else {
-                type = 's';
-            }
-            sb.append(" --bind ").append(shq(e.getKey() + ":" + type + ":" + v));
-            n++;
-        }
-        if (n == 0) {
+        if (appendBinds(sb, values) == 0) {
             throw new IllegalArgumentException("没有可写入的字段");
         }
         Shell.Out out = Shell.execRoot(sb.toString(), 20000);
@@ -189,6 +167,7 @@ public final class RootEngine implements Engine {
         if (!out.ok()) {
             throw new IllegalStateException("content update 失败: " + firstLines(out.text));
         }
+        Logs.d("root update out: " + firstLines(out.text));
         if (verifyCol == null) {
             return before;
         }
@@ -228,6 +207,17 @@ public final class RootEngine implements Engine {
     private static String buildUpdate(String uri, ContentValues values, String where) {
         StringBuilder sb = new StringBuilder(CONTENT).append(" update");
         sb.append(" --uri ").append(shq(uri));
+        if (appendBinds(sb, values) == 0) {
+            throw new IllegalArgumentException("没有可修改的字段");
+        }
+        if (where != null) {
+            sb.append(" --where ").append(shq(where));
+        }
+        return sb.toString();
+    }
+
+    /** 把 values 拼成若干个 `--bind 列:类型:值`，返回拼了几个 */
+    private static int appendBinds(StringBuilder sb, ContentValues values) {
         int n = 0;
         for (Map.Entry<String, Object> e : values.valueSet()) {
             Object v = e.getValue();
@@ -247,16 +237,25 @@ public final class RootEngine implements Engine {
             } else {
                 type = 's';
             }
-            sb.append(" --bind ").append(shq(e.getKey() + ":" + type + ":" + v));
+            sb.append(" --bind ").append(shq(bindArg(e.getKey(), type, v)));
             n++;
         }
-        if (n == 0) {
-            throw new IllegalArgumentException("没有可修改的字段");
-        }
-        if (where != null) {
-            sb.append(" --where ").append(shq(where));
-        }
-        return sb.toString();
+        return n;
+    }
+
+    /**
+     * 拼一个 --bind 参数。
+     *
+     * 坑（v1.1.9 实测踩到）：content 命令用 `splitWithEscaping(arg, ':')` 解析
+     * `列:类型:值`，切出来不是 3 段就抛 `Binding not well formed`（见 AOSP
+     * cmds/content/Content.java），整条命令作废 —— 而它抛异常后 su 的退出码仍是 0，
+     * 表现成「命令成功、一条没改」。短信正文里带 `https://…` 就必然踩到（自己新增的
+     * 短信没有 URL，所以一直正常）。规则跟它一致：用反斜杠转义 `\` 和 `:`。
+     */
+    private static String bindArg(String column, char type, Object value) {
+        String s = String.valueOf(value);
+        s = s.replace("\\", "\\\\").replace(":", "\\:");
+        return column + ":" + type + ":" + s;
     }
 
     /**
