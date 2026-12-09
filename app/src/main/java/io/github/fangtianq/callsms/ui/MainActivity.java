@@ -58,7 +58,7 @@ public final class MainActivity extends AppCompatActivity {
         header.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
 
         // 标题与副标题合并成一行，配置 / 日志收进右上角「更多」
-        TextView title = Ui.text(this, "通话短信工具箱 · 新增 / 修改 / 删除", 16, Ui.TEXT, true);
+        TextView title = Ui.text(this, "通话短信工具箱", 16, Ui.TEXT, true);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView more = Ui.text(this, "⋮", 22, Ui.SUB, true);
