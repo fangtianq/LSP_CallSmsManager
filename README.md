@@ -50,13 +50,13 @@ Android 10+ 起，`WRITE_SMS` / `WRITE_CALL_LOG` 属于**受限权限**：
 3. 点「作用域」，**只勾这两个**：
    - `com.android.providers.telephony`（短信）
    - `com.android.providers.contacts`（通话记录）
-4. 勾完必须让这两个进程重启一次才生效：
+4. 勾完必须让这两个进程重启一次才生效（**注意进程名和包名不一样**，AOSP 就是这样）：
 
    ```bash
-   su -c "kill $(su -c 'pidof com.android.providers.telephony')"
-   su -c "kill $(su -c 'pidof com.android.providers.contacts')"
+   su -c "killall com.android.phone"            # 短信 provider 的宿主进程
+   su -c "killall android.process.acore"        # 通话 provider 的宿主进程
    ```
-   或者干脆重启手机（更省事）。
+   或者干脆重启手机（更省事）。App 里「重启短信/通话服务」按钮做的就是这件事。
 5. 打开 App → 点右上角「自检」，看到
 
    ```
@@ -125,7 +125,7 @@ su（PATH） / /system/bin/su / /system/xbin/su / /sbin/su
 ## 4. 代码结构
 
 ```
-app/src/main/java/cn/ftqp/callsms/
+app/src/main/java/io/github/fangtianq/callsms/
 ├── core/                      # 与「怎么落库」无关的通用层
 │   ├── Target.java            # 两类目标：uri、号码列/时间列/类型列、类型枚举
 │   ├── Filter.java            # 条件 → selection / 字面量 SQL（root 通道用）
@@ -137,7 +137,7 @@ app/src/main/java/cn/ftqp/callsms/
 │   ├── Bridge.java            # App ↔ provider 进程的协议常量
 │   ├── Json.java / Times.java / Logs.java / OpResult.java / Shell.java
 ├── xposed/
-│   ├── ModuleEntry.java       # API 102 入口（Hook ContentProvider.attachInfo）
+│   ├── ModuleEntry.java       # API 101/102 入口（三路取 Context，见下）
 │   └── ProviderBridge.java    # 跑在 provider 进程里的执行器
 └── ui/                        # 纯代码建 View，不依赖 material
     ├── MainActivity.java
@@ -145,21 +145,36 @@ app/src/main/java/cn/ftqp/callsms/
     └── Ui.java
 app/src/main/resources/META-INF/xposed/
 ├── java_init.list             # 入口类
-├── module.prop                # minApi=102 targetApi=102 staticScope exceptionMode=protective
+├── module.prop                # minApi=101 targetApi=101 staticScope exceptionMode=protective
 └── scope.list                 # 两个 provider 包
 ```
 
 关键实现点：
 
-- **Hook 点**：`android.content.ContentProvider#attachInfo(Context, ProviderInfo)`。
-  框架类、签名稳定，provider 启动必然经过；在它返回后把 `arg0`（provider 的 Context）交给
-  `ProviderBridge`，注册一个动态广播接收器。`attachInfo` 是实例方法，`getThisObject()` 就是 provider 本体。
+- **别拿进程名判断 scope（1.1.6 修的第二个坑，issue #2）**：`com.android.providers.telephony`
+  跑在进程 `com.android.phone` 里，`com.android.providers.contacts` 跑在 `android.process.acore` 里
+  （AOSP 的 sharedUserId + `android:process` 就这么写的）。1.1.5 用 `pkg.equals(processName)` 过滤，
+  结果这两个进程被自己 skip 掉，模块等于没装。scope 已经由 LSPosed 保证，代码里只认包名即可。
+- **Hook 点与时机（1.1.6 修的大坑）**：`ActivityThread.handleBindApplication` 的顺序是
+  「创建 Application → `installContentProviders`（内部调 `ContentProvider.attachInfo`）→
+  `callApplicationOnCreate`」，而模块回调在 provider 装好之后才到 —— 所以
+  **只 Hook `ContentProvider.attachInfo` 对「纯 provider 进程」永远等不到回调**，
+  接收器根本没注册，App 侧就表现为「模块无应答」（1.1.5 及以前只能落到 root 通道）。
+  现在改成多路取 Context，都幂等：
+  1. `onPackageReady` 里直接 `ActivityThread.currentApplication()` 拿 provider 自己的 Context，
+     这一步一定在 Application 创建之后，是保底必成的一路；
+  2. Hook `ContentProvider.attachInfo`，兜住「进程已经在跑、之后才 new 出 provider」的情况；
+  3. Hook `Instrumentation.callApplicationOnCreate` 作为第二重兜底。
+- **为什么必须是 provider 自己的 Context**：动态注册的接收器归属包 = 注册时用的 Context 的包名。
+  早先的兜底用 `ActivityThread.getSystemContext()`，注册出来的接收器包名是 `android`，
+  而 App 发广播用 `setPackage("com.android.providers.telephony")`，AMS 按包名直接过滤掉，
+  注册等于白注册。
 - **为什么用广播而不是 AIDL/Binder**：模块是注入进别人进程的，没有可 declare 的 Service 组件；
   动态广播是唯一零侵入的「反向调用」方式。用**有序广播**拿回执（`setResultData`），失败/无接收者能立刻区分。
 - **限额**：单次最多回传 200 行、单字段 800 字（Binder 单次事务 1MB）。
-- **安全**：`uri` 白名单（只允许 `content://sms`、`content://call_log/calls`），API 34+ 校验
-  `getSentFromPackage()` 是否为 `io.github.fangtianq.callsms`；另在 Manifest 里声明了 signature 级
-  `io.github.fangtianq.callsms.permission.BRIDGE` 备用。
+- **安全**：接收器用签名级权限 `io.github.fangtianq.callsms.permission.BRIDGE` 注册
+  （只有同签名的本 App 能发进来），另有 `uri` 白名单（只允许 `content://sms`、
+  `content://call_log/calls`）与 API 34+ 的 `getSentFromPackage()` 校验。
 - **不做的事**：不 hook `system_server`、不 hook SystemUI、不改资源、不碰 `framework`。
   scope 出问题最多影响短信/通话两个 provider 进程，LSPosed 里关掉模块即可恢复。
 
@@ -169,6 +184,8 @@ app/src/main/resources/META-INF/xposed/
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| 自检里模块 ❌、提示「6s 内没有任何接收者应答」 | 1.1.5 及以前的时序 bug：provider 早在本模块 Hook 之前就 `attachInfo` 完了，接收器没注册 | 升级到 **1.1.6+** 并重启手机（或强停两个 provider 进程） |
+| LSPosed 日志里出现 `skip process=com.android.phone pkg=com.android.providers.telephony` | 1.1.5 及以前按「进程名 == 包名」判断 scope，可这两个 provider 跑在 `com.android.phone` / `android.process.acore` 里，直接被 skip（issue #2） | 同上，升级到 **1.1.6+** |
 | 自检里模块 ❌ | scope 没勾 / 勾了没重启进程 / 模块没启用 | 勾 scope → 重启手机 |
 | 只有通话 ✅、短信 ❌ | 只勾了一个包 | 两个都要勾 |
 | 显示「通道 root」 | 模块没生效，走了 su 兜底 | 看自检；root 通道对正文含换行的短信解析不全 |

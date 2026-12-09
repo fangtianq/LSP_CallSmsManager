@@ -10,8 +10,8 @@ android {
         applicationId = "io.github.fangtianq.callsms"
         minSdk = 29
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.1.5"
+        versionCode = 8
+        versionName = "1.1.6"
     }
 
     buildTypes {
@@ -29,6 +29,11 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    // ProviderBridge / App 里用 BuildConfig.VERSION_NAME 记录模块版本，AGP 8 默认不再生成
+    buildFeatures {
+        buildConfig = true
     }
 
     // META-INF/xposed/* 必须完整进 APK，否则 LSPosed 认不出模块

@@ -10,6 +10,7 @@ public enum Target {
     CALL(
             "通话记录",
             "com.android.providers.contacts",
+            "android.process.acore",
             "com.android.providers.contacts.CallLogProvider",
             "content://call_log/calls",
             "number",
@@ -21,6 +22,7 @@ public enum Target {
     SMS(
             "短信记录",
             "com.android.providers.telephony",
+            "com.android.phone",
             "com.android.providers.telephony.SmsProvider",
             "content://sms",
             "address",
@@ -32,6 +34,12 @@ public enum Target {
     public final String label;
     /** provider 所在包名，也是模块 scope 与广播 targetPackage */
     public final String providerPackage;
+    /**
+     * provider 实际运行的进程名 —— 注意它和包名并不同名：
+     * AOSP 里 TelephonyProvider 在 com.android.phone（sharedUserId android.uid.phone），
+     * ContactsProvider 在 android.process.acore。模块判断 scope 时绝不能用进程名比对（issue #2）。
+     */
+    public final String providerProcess;
     /** provider 实现类（仅用于日志/诊断） */
     public final String providerClass;
     public final String uri;
@@ -42,10 +50,11 @@ public enum Target {
     /** 正文列，通话记录没有 */
     public final String textColumn;
 
-    Target(String label, String providerPackage, String providerClass, String uri,
+    Target(String label, String providerPackage, String providerProcess, String providerClass, String uri,
            String numberColumn, String dateColumn, String typeColumn, String textColumn) {
         this.label = label;
         this.providerPackage = providerPackage;
+        this.providerProcess = providerProcess;
         this.providerClass = providerClass;
         this.uri = uri;
         this.numberColumn = numberColumn;

@@ -274,8 +274,12 @@ public final class SetupActivity extends AppCompatActivity {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                String cmd = "for p in " + Target.SMS.providerPackage + " " + Target.CALL.providerPackage
-                        + "; do killall $p; done; echo done";
+                // 注意：这两个 provider 的进程名和包名不一样（telephony → com.android.phone，
+                // contacts → android.process.acore），只 killall 包名是杀不掉的（issue #2）
+                String cmd = "for p in "
+                        + Target.SMS.providerProcess + " " + Target.SMS.providerPackage + " "
+                        + Target.CALL.providerProcess + " " + Target.CALL.providerPackage
+                        + "; do killall $p 2>/dev/null; done; echo done";
                 final Shell.Out o = Shell.execRoot(cmd, 15000);
                 main.post(new Runnable() {
                     @Override

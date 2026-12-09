@@ -13,6 +13,9 @@ public final class Bridge {
     /** 有序广播 action，模块在 provider 进程里动态注册接收器 */
     public static final String ACTION = "io.github.fangtianq.callsms.action.BRIDGE";
 
+    /** 签名级权限：只有同签名的本 App 才能把请求投进 provider 进程的接收器 */
+    public static final String PERMISSION = "io.github.fangtianq.callsms.permission.BRIDGE";
+
     public static final String EXTRA_OP = "op";
     public static final String EXTRA_URI = "uri";
     public static final String EXTRA_SELECTION = "selection";

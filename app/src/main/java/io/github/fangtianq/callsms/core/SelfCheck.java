@@ -67,11 +67,11 @@ public final class SelfCheck {
 
         String a = ModuleEngine.ping(ctx, Target.SMS);
         s.moduleSms = Json.isOk(a);
-        s.moduleSmsRaw = a == null || a.isEmpty() ? "(无接收者应答)" : a;
+        s.moduleSmsRaw = explain(a);
 
         String b = ModuleEngine.ping(ctx, Target.CALL);
         s.moduleCall = Json.isOk(b);
-        s.moduleCallRaw = b == null || b.isEmpty() ? "(无接收者应答)" : b;
+        s.moduleCallRaw = explain(b);
 
         s.directReason = new DirectEngine().probe(ctx);
 
@@ -79,6 +79,20 @@ public final class SelfCheck {
         s.rootReport = Shell.report();
         s.rootPath = Shell.suPath();
         return s;
+    }
+
+    /** 把 ping 的原始返回翻译成人话，便于用户直接贴出来排错 */
+    private static String explain(String raw) {
+        if (ModuleEngine.PING_TIMEOUT.equals(raw)) {
+            return "（超时：6s 内结果没回来）";
+        }
+        if (ModuleEngine.PING_EMPTY.equals(raw)) {
+            return "（没有任何接收者应答 → provider 进程里没注册上接收器）";
+        }
+        if (raw == null || raw.isEmpty()) {
+            return "（无接收者应答）";
+        }
+        return raw;
     }
 
     /** 读自己已安装 APK 的 META-INF/xposed，校验入口清单格式 */
@@ -186,8 +200,11 @@ public final class SelfCheck {
         return "root 已通，但模块没应答 → 依次检查：\n"
                 + "① LSPosed 里「通话短信工具箱」是否已启用（不是只装了）；\n"
                 + "② 作用域是否勾了 com.android.providers.telephony 和 com.android.providers.contacts；\n"
-                + "③ 勾完必须重启手机（或点本页「重启短信/通话服务」）；\n"
-                + "④ 仍不行：LSPosed → 日志，搜 FTQCallSms 看有没有 module_loaded。";
+                + "③ 勾完必须重启手机（或点本页「重启短信/通话服务」——注意两个 provider 实际跑在 "
+                + "com.android.phone / android.process.acore 里，进程名和包名不一样）；\n"
+                + "④ 仍不行：LSPosed → 日志，搜 FTQCallSms。正常应依次出现 module_loaded → "
+                + "package_ready → hook_registered → bridge_ready；只有 module_loaded 说明回调到了但"
+                + "接收器没装上，把这几行日志贴到 issue 里。";
     }
 
     /** 完整诊断文本，供复制粘贴 */
@@ -206,6 +223,8 @@ public final class SelfCheck {
         sb.append("模块应答：\n");
         sb.append("· 短信 provider：").append(s.moduleSms ? "OK " : "NO ").append(s.moduleSmsRaw).append('\n');
         sb.append("· 通话 provider：").append(s.moduleCall ? "OK " : "NO ").append(s.moduleCallRaw).append('\n');
+        sb.append("目标进程：").append(Target.SMS.providerProcess).append("（短信）/ ")
+                .append(Target.CALL.providerProcess).append("（通话）\n");
         sb.append('\n');
         sb.append("直连：").append(s.directReason == null ? "OK" : s.directReason).append('\n');
         sb.append('\n');

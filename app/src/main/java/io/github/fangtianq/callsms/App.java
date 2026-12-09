@@ -17,6 +17,6 @@ public class App extends Application {
     public void onCreate() {
         super.onCreate();
         instance = this;
-        Logs.i("app start v1.0.0");
+        Logs.i("app start v" + BuildConfig.VERSION_NAME);
     }
 }

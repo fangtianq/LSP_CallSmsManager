@@ -18,6 +18,7 @@ import org.json.JSONObject;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.github.fangtianq.callsms.BuildConfig;
 import io.github.fangtianq.callsms.core.Bridge;
 import io.github.fangtianq.callsms.core.Json;
 import io.github.fangtianq.callsms.core.Target;
@@ -32,7 +33,7 @@ import io.github.libxposed.api.XposedModule;
  */
 public final class ProviderBridge {
 
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = BuildConfig.VERSION_NAME;
 
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
     private static volatile XposedModule moduleRef;
@@ -41,12 +42,25 @@ public final class ProviderBridge {
     private ProviderBridge() {
     }
 
-    public static void install(XposedModule module, Context ctx) {
+    /**
+     * @param via 注册来源（package_ready / application_on_create / attach_info），写进日志便于排错
+     * @return true = 接收器已就绪（含本次之前就装好的情况）
+     */
+    public static boolean install(XposedModule module, Context ctx, String via) {
         if (module == null || ctx == null) {
-            return;
+            return false;
+        }
+        String pkg = ctx.getPackageName();
+        // 只认 provider 自己的 Context：换成 system context（包名 "android"）注册出来的接收器
+        // 归属包是 android，App 用 setPackage(provider 包) 发广播时会被 AMS 按包名过滤掉，
+        // 注册了也永远收不到 —— 与其静默失效，不如拒绝，等下一次拿到正确 Context 再装。
+        if (!Target.isScopePackage(pkg)) {
+            log("bridge_install_rejected reason=ctx_package_mismatch ctx_pkg=" + pkg
+                    + " via=" + via + " pid=" + Process.myPid());
+            return false;
         }
         if (!INSTALLED.compareAndSet(false, true)) {
-            return;
+            return true;
         }
         moduleRef = module;
         try {
@@ -73,18 +87,37 @@ public final class ProviderBridge {
                 }
             };
             IntentFilter filter = new IntentFilter(Bridge.ACTION);
-            if (Build.VERSION.SDK_INT >= 33) {
-                // targetSdk 33+ 的进程注册"非系统广播"必须显式声明导出标记，否则直接 SecurityException
-                ctx.registerReceiver(receiver, filter, null, null, Context.RECEIVER_EXPORTED);
-            } else {
-                ctx.registerReceiver(receiver, filter);
+            // 用签名级权限把这条通道锁住：只有同签名的 App（也就是本 App）能发进来，
+            // 否则任何应用都能借 provider 的 uid 读写短信/通话记录。
+            // 万一某些 ROM 没自动授予自定义签名权限，退回无权限注册（仍靠 uri 白名单 + 发送方校验兜底）。
+            try {
+                register(ctx, receiver, filter, Bridge.PERMISSION);
+                log("bridge_permission=" + Bridge.PERMISSION);
+            } catch (Throwable t) {
+                log("bridge_register_with_permission_failed, retry unprotected: " + t);
+                register(ctx, receiver, filter, null);
             }
-            installedVia = ctx.getPackageName();
-            log("bridge_ready via=" + installedVia + " pid=" + Process.myPid()
+            installedVia = pkg + "(" + via + ")";
+            log("bridge_ready via=" + via + " pkg=" + pkg + " pid=" + Process.myPid()
                     + " uid=" + Process.myUid() + " version=" + VERSION);
+            return true;
         } catch (Throwable t) {
             INSTALLED.set(false);
-            logErr("bridge_install_failed", t);
+            logErr("bridge_install_failed via=" + via, t);
+            return false;
+        }
+    }
+
+    public static boolean isInstalled() {
+        return INSTALLED.get();
+    }
+
+    private static void register(Context ctx, BroadcastReceiver receiver, IntentFilter filter, String permission) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            // targetSdk 33+ 的进程注册"非系统广播"必须显式声明导出标记，否则直接 SecurityException
+            ctx.registerReceiver(receiver, filter, permission, null, Context.RECEIVER_EXPORTED);
+        } else {
+            ctx.registerReceiver(receiver, filter, permission, null);
         }
     }
 
@@ -120,6 +153,7 @@ public final class ProviderBridge {
                 o.put("pkg", ctx.getPackageName());
                 o.put("pid", Process.myPid());
                 o.put("uid", Process.myUid());
+                o.put("via", installedVia);
                 return Json.ok(o);
             } catch (Throwable t) {
                 return Json.err("ping failed");

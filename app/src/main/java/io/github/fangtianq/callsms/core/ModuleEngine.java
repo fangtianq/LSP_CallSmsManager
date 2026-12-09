@@ -5,6 +5,8 @@ import android.content.BroadcastReceiver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -23,6 +25,13 @@ import java.util.concurrent.TimeUnit;
  */
 public final class ModuleEngine implements Engine {
 
+    /** ping 的两种「无人应答」形态，便于诊断区分 */
+    public static final String PING_TIMEOUT = "TIMEOUT";
+    public static final String PING_EMPTY = "EMPTY";
+
+    /** provider 进程可能要冷启动，首次 ping 给足时间 */
+    private static final int PING_TIMEOUT_MS = 6000;
+
     @Override
     public String id() {
         return "module";
@@ -39,12 +48,54 @@ public final class ModuleEngine implements Engine {
         return Json.isOk(r) ? null : "无应答（模块未启用 / 未勾选 scope / provider 进程未启动）";
     }
 
-    /** 单独 ping 某个 provider 包，返回原始 JSON（""=无接收者应答） */
+    /** 单独 ping 某个 provider 包，返回原始 JSON；TIMEOUT=无人应答，EMPTY=答了但没数据 */
     public static String ping(Context ctx, Target target) {
+        // 动态注册的接收器只在 provider 进程活着时才存在：
+        // 先短超时试一次，失败就把 provider 进程拉起来、稍等它注册完再试一次。
+        String r = attemptPing(ctx, target, 2000);
+        if (Json.isOk(r)) {
+            return r;
+        }
+        warmUp(ctx, target);
         try {
-            return roundTrip(ctx, baseIntent(target, Bridge.OP_PING), 2500);
+            Thread.sleep(600);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        String second = attemptPing(ctx, target, PING_TIMEOUT_MS);
+        return Json.isOk(second) ? second : (PING_TIMEOUT.equals(second) ? second : r);
+    }
+
+    private static String attemptPing(Context ctx, Target target, int timeoutMs) {
+        try {
+            String r = roundTrip(ctx, baseIntent(target, Bridge.OP_PING), timeoutMs);
+            if (r == null) {
+                return PING_TIMEOUT;
+            }
+            return r.isEmpty() ? PING_EMPTY : r;
         } catch (Throwable t) {
-            return "";
+            return "ERROR " + t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
+    }
+
+    /**
+     * 摸一下目标 provider，把它的进程拉起来（动态接收器只在进程运行时才存在）。
+     * 直连会被权限拒绝，但进程已经起来了，抛异常无所谓。
+     */
+    private static void warmUp(Context ctx, Target target) {
+        Cursor c = null;
+        try {
+            c = ctx.getContentResolver().query(Uri.parse(target.uri),
+                    new String[]{"_id"}, null, null, null);
+        } catch (Throwable ignored) {
+            // Permission Denial 属于预期：目的只是让 provider 进程启动
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 
