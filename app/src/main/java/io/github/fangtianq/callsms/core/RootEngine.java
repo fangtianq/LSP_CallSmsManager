@@ -38,7 +38,7 @@ public final class RootEngine implements Engine {
     }
 
     @Override
-    public List<Map<String, String>> query(Context ctx, Target target, Filter filter, int limit) throws Exception {
+    public List<Map<String, String>> query(Context ctx, Target target, Filter filter, int limit, int offset) throws Exception {
         StringBuilder sb = new StringBuilder(CONTENT).append(" query");
         sb.append(" --uri ").append(shq(target.uri));
         sb.append(" --projection ").append(shq(projection(target)));
@@ -46,7 +46,14 @@ public final class RootEngine implements Engine {
         if (sel != null) {
             sb.append(" --where ").append(shq(sel));
         }
-        sb.append(" --sort ").append(shq(target.dateColumn + " DESC"));
+        StringBuilder sort = new StringBuilder(target.dateColumn).append(" DESC");
+        if (limit > 0) {
+            sort.append(" LIMIT ").append(limit);
+            if (offset > 0) {
+                sort.append(" OFFSET ").append(offset);
+            }
+        }
+        sb.append(" --sort ").append(shq(sort.toString()));
         Shell.Out out = Shell.execRoot(sb.toString(), 20000);
         if (!out.ok()) {
             throw new IllegalStateException("content query 失败: " + firstLines(out.text));
@@ -107,6 +114,52 @@ public final class RootEngine implements Engine {
         Shell.Out out = Shell.execRoot(sb.toString(), 20000);
         if (!out.ok()) {
             throw new IllegalStateException("content delete 失败: " + firstLines(out.text));
+        }
+        return before;
+    }
+
+    @Override
+    public int update(Context ctx, Target target, ContentValues values, Filter filter) throws Exception {
+        // content update 不回显条数，先按同样条件数一遍；顺便避免把空条件传下去改全表
+        String sel = filter.literalSelection(target);
+        if (sel == null) {
+            throw new IllegalArgumentException("修改必须带定位条件，拒绝改全部");
+        }
+        int before = count(ctx, target, filter);
+        if (before == 0) {
+            return 0;
+        }
+        StringBuilder sb = new StringBuilder(CONTENT).append(" update");
+        sb.append(" --uri ").append(shq(target.uri));
+        int n = 0;
+        for (Map.Entry<String, Object> e : values.valueSet()) {
+            Object v = e.getValue();
+            if (v == null) {
+                continue;
+            }
+            char type;
+            if (v instanceof Integer) {
+                type = 'i';
+            } else if (v instanceof Long) {
+                type = 'l';
+            } else if (v instanceof Double || v instanceof Float) {
+                type = 'd';
+            } else if (v instanceof Boolean) {
+                type = 'i';
+                v = ((Boolean) v) ? 1 : 0;
+            } else {
+                type = 's';
+            }
+            sb.append(" --bind ").append(shq(e.getKey() + ":" + type + ":" + v));
+            n++;
+        }
+        if (n == 0) {
+            throw new IllegalArgumentException("没有可修改的字段");
+        }
+        sb.append(" --where ").append(shq(sel));
+        Shell.Out out = Shell.execRoot(sb.toString(), 20000);
+        if (!out.ok()) {
+            throw new IllegalStateException("content update 失败: " + firstLines(out.text));
         }
         return before;
     }

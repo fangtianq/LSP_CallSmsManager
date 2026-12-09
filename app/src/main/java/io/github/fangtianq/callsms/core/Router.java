@@ -92,10 +92,14 @@ public final class Router {
     }
 
     public static OpResult query(Context ctx, Target target, Filter filter, int limit) {
+        return query(ctx, target, filter, limit, 0);
+    }
+
+    public static OpResult query(Context ctx, Target target, Filter filter, int limit, int offset) {
         Attempt<List<Map<String, String>>> a = run("query", new Call<List<Map<String, String>>>() {
             @Override
             public List<Map<String, String>> run(Engine engine) throws Exception {
-                return engine.query(ctx, target, filter, limit);
+                return engine.query(ctx, target, filter, limit, offset);
             }
         });
         if (a.engine == null) {
@@ -128,6 +132,22 @@ public final class Router {
             return OpResult.fail("所有通道都失败：" + a.notes, null);
         }
         return OpResult.deleted(a.engine.id(), a.value == null ? 0 : a.value, a.noteText());
+    }
+
+    public static OpResult update(Context ctx, Target target, ContentValues values, Filter filter) {
+        if (filter == null || filter.isEmpty()) {
+            return OpResult.fail("修改必须带定位条件（按 _id），拒绝改全部", null);
+        }
+        Attempt<Integer> a = run("update", new Call<Integer>() {
+            @Override
+            public Integer run(Engine engine) throws Exception {
+                return engine.update(ctx, target, values, filter);
+            }
+        });
+        if (a.engine == null) {
+            return OpResult.fail("所有通道都失败：" + a.notes, null);
+        }
+        return OpResult.updated(a.engine.id(), a.value == null ? 0 : a.value, a.noteText());
     }
 
     /** 自检：逐个引擎探测可用性，返回可直接展示的文本行 */

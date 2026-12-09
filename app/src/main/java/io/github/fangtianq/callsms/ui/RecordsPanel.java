@@ -1,6 +1,8 @@
 package io.github.fangtianq.callsms.ui;
 
 import androidx.appcompat.app.AlertDialog;
+import android.app.DatePickerDialog;
+import android.app.TimePickerDialog;
 import android.content.ContentValues;
 import android.content.Context;
 import android.os.Handler;
@@ -13,6 +15,8 @@ import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.DatePicker;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -20,8 +24,10 @@ import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.widget.TimePicker;
 
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -35,14 +41,23 @@ import io.github.fangtianq.callsms.core.Router;
 import io.github.fangtianq.callsms.core.Target;
 import io.github.fangtianq.callsms.core.Times;
 
-/** 单个目标（通话记录 / 短信）的列表 + 新增 + 按条件删除面板 */
+/** 单个目标（通话记录 / 短信）的列表 + 新增 / 修改 / 按条件删除面板 */
 public final class RecordsPanel extends LinearLayout {
+
+    /** 每页条数：一次多取 1 条来判断是否还有下一页 */
+    private static final int PAGE_SIZE = 100;
 
     private final Target target;
     private final ListView list;
     private final TextView statusView;
     private final TextView emptyView;
     private final RecordAdapter adapter;
+    private final Button prevPage;
+    private final TextView pageText;
+    private final Button nextPage;
+    private int page = 0;
+    private boolean hasNext;
+    private Filter currentFilter = new Filter();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
@@ -68,6 +83,7 @@ public final class RecordsPanel extends LinearLayout {
         bar.addView(toolButton(c, "刷新", Ui.PRIMARY, new OnClickListener() {
             @Override
             public void onClick(View v) {
+                page = 0;
                 refresh();
             }
         }));
@@ -77,7 +93,13 @@ public final class RecordsPanel extends LinearLayout {
                 showAddDialog();
             }
         }));
-        bar.addView(toolButton(c, "按条件删除", Ui.DANGER, new OnClickListener() {
+        bar.addView(toolButton(c, "查询", Ui.PRIMARY, new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showQueryDialog();
+            }
+        }));
+        bar.addView(toolButton(c, "删除", Ui.DANGER, new OnClickListener() {
             @Override
             public void onClick(View v) {
                 showDeleteDialog();
@@ -95,6 +117,36 @@ public final class RecordsPanel extends LinearLayout {
         statusView.setPadding(Ui.dp(c, 12), Ui.dp(c, 6), Ui.dp(c, 12), Ui.dp(c, 6));
         statusView.setBackgroundColor(0xFFFFFFFF);
         addView(statusView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 分页条：固定在列表上方，不随列表滚动
+        LinearLayout pager = Ui.box(c, false);
+        pager.setBackgroundColor(Ui.CARD);
+        pager.setGravity(Gravity.CENTER_VERTICAL);
+        pager.setPadding(Ui.dp(c, 10), Ui.dp(c, 4), Ui.dp(c, 10), Ui.dp(c, 4));
+        prevPage = pagerButton(c, "‹ 上一页", new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (page > 0) {
+                    page--;
+                    refresh();
+                }
+            }
+        });
+        pageText = Ui.text(c, "第 1 页", 13, Ui.SUB, true);
+        pageText.setGravity(Gravity.CENTER);
+        nextPage = pagerButton(c, "下一页 ›", new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (hasNext) {
+                    page++;
+                    refresh();
+                }
+            }
+        });
+        pager.addView(prevPage, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pager.addView(pageText, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+        pager.addView(nextPage, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        addView(pager, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         addView(Ui.divider(c));
 
         // ---- 列表
@@ -111,10 +163,17 @@ public final class RecordsPanel extends LinearLayout {
                 return true;
             }
         });
+        // 点击条目 = 修改；长按 = 删除单条
+        list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                showEditDialog(position);
+            }
+        });
         wrap.addView(list, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
-        emptyView = Ui.text(c, "暂无记录\n（点「新增」造一条，或先跑一次「自检」）", 13, Ui.SUB, false);
+        emptyView = Ui.text(c, "暂无记录\n（点「新增」造一条；点条目修改、长按删除）", 13, Ui.SUB, false);
         emptyView.setGravity(Gravity.CENTER);
         emptyView.setVisibility(GONE);
         wrap.addView(emptyView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -123,11 +182,30 @@ public final class RecordsPanel extends LinearLayout {
         addView(wrap, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
+    /** 5 个按钮等宽均分，缩小字号/内边距，保证任何屏宽都排在同一行 */
     private View toolButton(Context c, String label, int color, OnClickListener l) {
-        View b = Ui.button(c, label, color, 0x0F000000, l);
+        Button b = (Button) Ui.button(c, label, color, 0x0F000000, l);
+        b.setTextSize(12);
+        int hp = Ui.dp(c, 3);
+        int vp = Ui.dp(c, 5);
+        b.setPadding(hp, vp, hp, vp);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
         LayoutParams p = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        p.rightMargin = Ui.dp(c, 6);
+        p.rightMargin = Ui.dp(c, 3);
         b.setLayoutParams(p);
+        return b;
+    }
+
+    private Button pagerButton(Context c, String label, OnClickListener l) {
+        Button b = (Button) Ui.button(c, label, Ui.PRIMARY, 0x0F000000, l);
+        b.setTextSize(12);
+        int hp = Ui.dp(c, 4);
+        int vp = Ui.dp(c, 2);
+        b.setPadding(hp, vp, hp, vp);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
         return b;
     }
 
@@ -145,7 +223,9 @@ public final class RecordsPanel extends LinearLayout {
         io.execute(new Runnable() {
             @Override
             public void run() {
-                final OpResult r = Router.query(getContext(), target, new Filter(), 200);
+                // 多取 1 条判断是否还有下一页
+                final OpResult r = Router.query(getContext(), target, currentFilter,
+                        PAGE_SIZE + 1, page * PAGE_SIZE);
                 main.post(new Runnable() {
                     @Override
                     public void run() {
@@ -163,15 +243,30 @@ public final class RecordsPanel extends LinearLayout {
             statusView.setText("读取失败：" + r.error);
             emptyView.setText("读取失败\n" + r.error);
             emptyView.setVisibility(VISIBLE);
+            updatePager();
             return;
         }
-        adapter.setRows(r.rows);
-        emptyView.setText("暂无记录\n（点「新增」造一条，或先跑一次「自检」）");
-        emptyView.setVisibility(r.rows.isEmpty() ? VISIBLE : GONE);
+        hasNext = r.rows.size() > PAGE_SIZE;
+        List<Map<String, String>> shown = hasNext
+                ? new ArrayList<>(r.rows.subList(0, PAGE_SIZE)) : r.rows;
+        adapter.setRows(shown);
+        emptyView.setText("暂无记录\n（点「新增」造一条；点条目修改、长按删除）");
+        emptyView.setVisibility(shown.isEmpty() ? VISIBLE : GONE);
         statusView.setTextColor(Ui.SUB);
         String note = r.fallbackNote == null ? "" : "（备用通道：之前失败 " + r.fallbackNote + "）";
-        statusView.setText("共 " + r.rows.size() + " 条" + (r.rows.size() >= 200 ? "（已达上限 200）" : "")
-                + " · 通道 " + engineLabel(r.engine) + note);
+        String cond = currentFilter.isEmpty() ? "" : " · 筛选：" + currentFilter.describe(target);
+        statusView.setText("第 " + (page + 1) + " 页 · " + shown.size() + " 条"
+                + (hasNext ? " · 还有下一页" : "") + cond + " · 通道 " + engineLabel(r.engine) + note);
+        updatePager();
+    }
+
+    private void updatePager() {
+        prevPage.setEnabled(page > 0);
+        nextPage.setEnabled(hasNext);
+        // 自定义背景不会自动变灰，用透明度提示可用状态
+        prevPage.setAlpha(page > 0 ? 1f : 0.35f);
+        nextPage.setAlpha(hasNext ? 1f : 0.35f);
+        pageText.setText("第 " + (page + 1) + " 页");
     }
 
     private static String engineLabel(String id) {
@@ -185,6 +280,54 @@ public final class RecordsPanel extends LinearLayout {
             return "直连";
         }
         return String.valueOf(id);
+    }
+
+    // ---------------------------------------------------------------- 时间选择（新增 / 修改共用）
+
+    /** 时间输入框 + 「选择」按钮：点击用系统 DatePicker + TimePicker 选，结果回填输入框 */
+    private void addTimeRow(final Context c, LinearLayout form, final EditText etTime) {
+        LinearLayout row = Ui.box(c, false);
+        row.addView(etTime, Ui.lpWeight(0, 1f));
+        Button pick = (Button) Ui.button(c, "选择", Ui.PRIMARY, 0x0F000000, new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showDateTimePicker(c, etTime);
+            }
+        });
+        pick.setTextSize(12);
+        int hp = Ui.dp(c, 4);
+        int vp = Ui.dp(c, 4);
+        pick.setPadding(hp, vp, hp, vp);
+        pick.setMinWidth(0);
+        pick.setMinimumWidth(0);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pp.leftMargin = Ui.dp(c, 6);
+        pick.setLayoutParams(pp);
+        row.addView(pick);
+        form.addView(labelRow(c, "时间"));
+        form.addView(row);
+    }
+
+    private void showDateTimePicker(final Context c, final EditText etTime) {
+        Long parsed = Times.parseLoose(etTime.getText().toString());
+        long base = parsed == null ? System.currentTimeMillis() : parsed;
+        final Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(base);
+        new DatePickerDialog(c, new DatePickerDialog.OnDateSetListener() {
+            @Override
+            public void onDateSet(DatePicker view, final int year, final int month, final int day) {
+                // 选完日期接着选时间，避免用户为了改分钟把日期重选一遍
+                new TimePickerDialog(c, new TimePickerDialog.OnTimeSetListener() {
+                    @Override
+                    public void onTimeSet(TimePicker v, int hourOfDay, int minute) {
+                        Calendar picked = Calendar.getInstance();
+                        picked.set(year, month, day, hourOfDay, minute, 0);
+                        etTime.setText(Times.format(picked.getTimeInMillis()));
+                    }
+                }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), true).show();
+            }
+        }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show();
     }
 
     // ---------------------------------------------------------------- 新增
@@ -209,8 +352,7 @@ public final class RecordsPanel extends LinearLayout {
 
         form.addView(labelRow(c, "号码"));
         form.addView(etNumber);
-        form.addView(labelRow(c, "时间"));
-        form.addView(etTime);
+        addTimeRow(c, form, etTime);
         form.addView(labelRow(c, "类型"));
         form.addView(spKind);
         form.addView(labelRow(c, target.hasText() ? "正文" : "时长"));
@@ -310,6 +452,191 @@ public final class RecordsPanel extends LinearLayout {
         });
     }
 
+    // ---------------------------------------------------------------- 修改
+
+    /** 点击列表条目：把当前值预填进编辑框，保存后按 _id 精确修改 */
+    private void showEditDialog(int position) {
+        final Context c = getContext();
+        final Map<String, String> row = adapter.getItem(position);
+        if (row == null) {
+            return;
+        }
+        // 和「删除单条」一样：优先按 _id 精确定位；拿不到才退回「号码+时间+类型」组合条件
+        final Long id = rowId(row);
+        final Filter filter = id != null ? Filter.byId(id) : compositeFilter(row);
+        if (filter == null) {
+            Ui.toast(c, "这条记录缺 _id 又没有号码/时间，无法定位，不能修改");
+            return;
+        }
+
+        LinearLayout form = Ui.box(c, true);
+        int pad = Ui.dp(c, 16);
+        form.setPadding(pad, Ui.dp(c, 6), pad, 0);
+
+        final EditText etNumber = Ui.field(c, "号码", row.get(target.numberColumn));
+        final EditText etTime = Ui.field(c, "时间 yyyy-MM-dd HH:mm", formatDate(row.get(target.dateColumn)));
+
+        int parsedType = -1;
+        try {
+            parsedType = Integer.parseInt(String.valueOf(row.get(target.typeColumn)));
+        } catch (Exception ignored) {
+        }
+        final int currentType = parsedType;
+        final Spinner spKind = kindSpinner(c, false);
+        Target.Kind[] kinds = target.kinds();
+        for (int i = 0; i < kinds.length; i++) {
+            if (kinds[i].value == currentType) {
+                spKind.setSelection(i);
+                break;
+            }
+        }
+        String typeLabel = currentType > 0 ? target.kindLabel(currentType) : "未知(" + currentType + ")";
+
+        final EditText etExtra = target.hasText()
+                ? Ui.field(c, "短信正文", row.get(target.textColumn))
+                : Ui.numberField(c, "通话时长（秒）", row.get("duration"));
+        if (target.hasText()) {
+            etExtra.setMinLines(3);
+            etExtra.setGravity(Gravity.TOP);
+            etExtra.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        }
+
+        form.addView(labelRow(c, "号码"));
+        form.addView(etNumber);
+        addTimeRow(c, form, etTime);
+        form.addView(labelRow(c, "类型（当前：" + typeLabel + "）"));
+        form.addView(spKind);
+        form.addView(labelRow(c, target.hasText() ? "正文" : "时长（秒）"));
+        form.addView(etExtra);
+
+        ScrollView sv = new ScrollView(c);
+        sv.addView(form);
+
+        final AlertDialog dlg = new AlertDialog.Builder(c)
+                .setTitle("修改" + target.label + (id != null ? " #" + id : ""))
+                .setView(sv)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", null)
+                .create();
+        dlg.show();
+        // 校验不通过时保持弹窗打开，别把用户填的内容吞掉
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String number = etNumber.getText().toString().trim();
+                if (TextUtils.isEmpty(number)) {
+                    Ui.toast(c, "号码不能为空");
+                    return;
+                }
+                Long ms = Times.parseLoose(etTime.getText().toString());
+                if (ms == null) {
+                    Ui.toast(c, "时间格式不对，应为 yyyy-MM-dd HH:mm");
+                    return;
+                }
+
+                ContentValues values = new ContentValues();
+                values.put(target.numberColumn, number);
+                values.put(target.dateColumn, ms);
+                values.put(target.typeColumn, kindValue(spKind, currentType > 0 ? currentType : 1));
+                if (target.hasText()) {
+                    values.put(target.textColumn, etExtra.getText().toString());
+                } else {
+                    String dur = etExtra.getText().toString().trim();
+                    int duration = 0;
+                    if (!TextUtils.isEmpty(dur)) {
+                        try {
+                            duration = Integer.parseInt(dur);
+                        } catch (Exception ignored) {
+                            duration = 0;
+                        }
+                    }
+                    values.put("duration", duration);
+                }
+
+                dlg.dismiss();
+                doUpdate(values, filter);
+            }
+        });
+    }
+
+    private void doUpdate(final ContentValues values, final Filter filter) {
+        statusView.setTextColor(Ui.SUB);
+        statusView.setText("修改中…");
+        io.execute(new Runnable() {
+            @Override
+            public void run() {
+                final OpResult r = Router.update(getContext(), target, values, filter);
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (r.ok) {
+                            Ui.toast(getContext(), "已修改 " + r.count + " 条（通道 " + engineLabel(r.engine) + "）");
+                        } else {
+                            statusView.setTextColor(Ui.DANGER);
+                            statusView.setText("修改失败：" + r.error);
+                            Ui.toast(getContext(), "修改失败，详见状态栏");
+                        }
+                        refresh();
+                    }
+                });
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- 按条件查询
+
+    private void showQueryDialog() {
+        final Context c = getContext();
+        LinearLayout form = Ui.box(c, true);
+        int pad = Ui.dp(c, 16);
+        form.setPadding(pad, Ui.dp(c, 6), pad, 0);
+
+        final EditText etNumber = Ui.field(c, "号码（模糊匹配，可留空）", "");
+        final EditText etFrom = Ui.field(c, "起始时间 yyyy-MM-dd HH:mm（可留空）", "");
+        final EditText etTo = Ui.field(c, "结束时间 yyyy-MM-dd HH:mm（可留空）", "");
+        final Spinner spKind = kindSpinner(c, true);
+        final EditText etKey = target.hasText() ? Ui.field(c, "内容关键字（可留空）", "") : null;
+
+        form.addView(labelRow(c, "号码"));
+        form.addView(etNumber);
+        form.addView(labelRow(c, "起始时间"));
+        form.addView(etFrom);
+        form.addView(labelRow(c, "结束时间"));
+        form.addView(etTo);
+        form.addView(labelRow(c, "类型"));
+        form.addView(spKind);
+        if (etKey != null) {
+            form.addView(labelRow(c, "内容关键字"));
+            form.addView(etKey);
+        }
+
+        ScrollView sv = new ScrollView(c);
+        sv.addView(form);
+        new AlertDialog.Builder(c)
+                .setTitle("按条件查询" + target.label)
+                .setView(sv)
+                .setNegativeButton("取消", null)
+                .setNeutralButton("清除条件", (d, w) -> {
+                    currentFilter = new Filter();
+                    page = 0;
+                    refresh();
+                })
+                .setPositiveButton("查询", (d, w) -> {
+                    Filter f = new Filter();
+                    f.number = etNumber.getText().toString();
+                    f.from = Times.parseLoose(etFrom.getText().toString());
+                    f.to = Times.parseLoose(etTo.getText().toString());
+                    f.type = kindValueOrNull(spKind);
+                    if (etKey != null) {
+                        f.keyword = etKey.getText().toString();
+                    }
+                    currentFilter = f;
+                    page = 0;
+                    refresh();
+                })
+                .show();
+    }
+
     // ---------------------------------------------------------------- 删除
 
     private void showDeleteDialog() {
@@ -343,7 +670,7 @@ public final class RecordsPanel extends LinearLayout {
                 .setTitle("按条件删除" + target.label)
                 .setView(sv)
                 .setNegativeButton("取消", null)
-                .setPositiveButton("查找并删除", (d, which) -> {
+                .setPositiveButton("确定条件", (d, which) -> {
                     Filter f = new Filter();
                     f.number = etNumber.getText().toString();
                     f.from = Times.parseLoose(etFrom.getText().toString());
@@ -437,6 +764,26 @@ public final class RecordsPanel extends LinearLayout {
     }
 
     private void confirmAndDelete(final Filter f) {
+        new AlertDialog.Builder(getContext())
+                .setTitle("按条件删除 · 第 1/3 次确认")
+                .setMessage("条件：" + f.describe(target) + "\n\n这是不可逆操作，接下来还会让你确认两次。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("下一步 1/3", (d, w) -> countThenConfirm(f, "按条件删除"))
+                .show();
+    }
+
+    private void confirmClearAll() {
+        new AlertDialog.Builder(getContext())
+                .setTitle("清空 · 第 1/3 次确认")
+                .setMessage("这会删除系统数据库里所有" + target.label
+                        + "，无法撤销。\n\n接下来还会让你确认两次。建议先用「删除」缩小范围。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("下一步 1/3", (d, w) -> countThenConfirm(new Filter(), "清空全部"))
+                .show();
+    }
+
+    /** 第 2 次确认：先统计匹配条数，让用户在知道数量的前提下再确认 */
+    private void countThenConfirm(final Filter f, final String title) {
         final Context c = getContext();
         statusView.setTextColor(Ui.SUB);
         statusView.setText("统计匹配条数…");
@@ -452,14 +799,14 @@ public final class RecordsPanel extends LinearLayout {
                             statusView.setText("统计失败：" + q.error);
                             return;
                         }
-                        int n = q.rows.size();
-                        String more = n >= 200 ? "（至少 200 条，可能更多）" : "";
+                        final int n = q.rows.size();
+                        final String more = n >= 200 ? "（至少 200 条，可能更多）" : "";
                         new AlertDialog.Builder(c)
-                                .setTitle("确认删除")
-                                .setMessage("条件：" + f.describe(target) + "\n\n匹配 " + n + " 条" + more
-                                        + "\n\n删除后不可恢复，且不会出现在系统回收站。")
+                                .setTitle(title + " · 第 2/3 次确认")
+                                .setMessage("条件：" + f.describe(target) + "\n\n将删除 " + n + " 条" + more
+                                        + "。\n\n删除后不可恢复，也不会进系统回收站。")
                                 .setNegativeButton("取消", null)
-                                .setPositiveButton("确认删除", (d, w) -> doDelete(f))
+                                .setPositiveButton("下一步 2/3", (d, w) -> finalConfirm(f, title, n, more))
                                 .show();
                     }
                 });
@@ -467,13 +814,13 @@ public final class RecordsPanel extends LinearLayout {
         });
     }
 
-    private void confirmClearAll() {
-        final Context c = getContext();
-        new AlertDialog.Builder(c)
-                .setTitle("清空全部" + target.label + "？")
-                .setMessage("这会删除系统数据库里所有" + target.label + "，无法撤销。\n\n建议先用「按条件删除」缩小范围。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("我确定，清空", (d, w) -> doDelete(new Filter()))
+    private void finalConfirm(final Filter f, String title, int n, String more) {
+        new AlertDialog.Builder(getContext())
+                .setTitle(title + " · 第 3/3 次确认")
+                .setMessage("最后一次确认：真的要删除这 " + n + " 条" + more + target.label
+                        + "吗？\n\n点「确认删除」后立即执行，无法撤销。")
+                .setNegativeButton("我再想想", null)
+                .setPositiveButton("确认删除 3/3", (d, w) -> doDelete(f))
                 .show();
     }
 
@@ -578,7 +925,7 @@ public final class RecordsPanel extends LinearLayout {
 
     // ---------------------------------------------------------------- 适配器
 
-    private static final class RecordAdapter extends BaseAdapter {
+    private final class RecordAdapter extends BaseAdapter {
 
         private final Context ctx;
         private final Target target;
@@ -638,6 +985,18 @@ public final class RecordsPanel extends LinearLayout {
                 int color = kindColor(type);
                 head.addView(Ui.badge(ctx, target.kindLabel(type), color));
             }
+            TextView edit = Ui.badge(ctx, "编辑", Ui.PRIMARY);
+            LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            editLp.leftMargin = Ui.dp(ctx, 6);
+            edit.setLayoutParams(editLp);
+            edit.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showEditDialog(position);
+                }
+            });
+            head.addView(edit);
             item.addView(head);
 
             String second = formatDate(r.get(target.dateColumn));

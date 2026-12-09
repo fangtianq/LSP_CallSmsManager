@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -54,30 +55,36 @@ public final class MainActivity extends AppCompatActivity {
         LinearLayout header = Ui.box(this, false);
         header.setBackgroundColor(Ui.CARD);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 12));
+        header.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
 
-        LinearLayout titles = Ui.box(this, true);
-        TextView title = Ui.text(this, "通话短信工具箱", 20, Ui.TEXT, true);
-        TextView sub = Ui.text(this, "新增 / 删除通话记录与短信 · LSPosed 模块", 11, Ui.SUB, false);
-        titles.addView(title);
-        titles.addView(sub);
-        header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // 标题与副标题合并成一行，配置 / 日志收进右上角「更多」
+        TextView title = Ui.text(this, "通话短信工具箱 · 新增 / 修改 / 删除", 16, Ui.TEXT, true);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        header.addView(Ui.button(this, "配置", Ui.PRIMARY, 0x0F000000, new View.OnClickListener() {
+        TextView more = Ui.text(this, "⋮", 22, Ui.SUB, true);
+        more.setGravity(Gravity.CENTER);
+        more.setPadding(Ui.dp(this, 12), Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2));
+        more.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openSetup();
+                PopupMenu pm = new PopupMenu(MainActivity.this, v);
+                pm.getMenu().add("配置");
+                pm.getMenu().add("日志");
+                pm.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+                    @Override
+                    public boolean onMenuItemClick(android.view.MenuItem item) {
+                        if ("配置".equals(item.getTitle())) {
+                            openSetup();
+                        } else {
+                            showText("运行日志", Logs.dump());
+                        }
+                        return true;
+                    }
+                });
+                pm.show();
             }
-        }));
-        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        gap.leftMargin = Ui.dp(this, 6);
-        header.addView(Ui.button(this, "日志", Ui.SUB, 0x0F000000, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showText("运行日志", Logs.dump());
-            }
-        }), gap);
+        });
+        header.addView(more);
 
         root.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));

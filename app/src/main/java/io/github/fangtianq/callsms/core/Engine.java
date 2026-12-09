@@ -21,9 +21,12 @@ public interface Engine {
      */
     String probe(Context ctx);
 
-    List<Map<String, String>> query(Context ctx, Target target, Filter filter, int limit) throws Exception;
+    List<Map<String, String>> query(Context ctx, Target target, Filter filter, int limit, int offset) throws Exception;
 
     long insert(Context ctx, Target target, ContentValues values) throws Exception;
 
     int delete(Context ctx, Target target, Filter filter) throws Exception;
+
+    /** 按条件修改已有记录，返回受影响条数 */
+    int update(Context ctx, Target target, ContentValues values, Filter filter) throws Exception;
 }

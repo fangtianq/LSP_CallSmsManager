@@ -100,7 +100,7 @@ public final class ModuleEngine implements Engine {
     }
 
     @Override
-    public List<Map<String, String>> query(Context ctx, Target target, Filter filter, int limit) throws Exception {
+    public List<Map<String, String>> query(Context ctx, Target target, Filter filter, int limit, int offset) throws Exception {
         Intent in = baseIntent(target, Bridge.OP_QUERY);
         in.putExtra(Bridge.EXTRA_URI, target.uri);
         String sel = filter.selection(target);
@@ -108,7 +108,14 @@ public final class ModuleEngine implements Engine {
             in.putExtra(Bridge.EXTRA_SELECTION, sel);
             in.putExtra(Bridge.EXTRA_SELECTION_ARGS, filter.args(target));
         }
-        in.putExtra(Bridge.EXTRA_SORT, target.dateColumn + " DESC");
+        StringBuilder sort = new StringBuilder(target.dateColumn).append(" DESC");
+        if (limit > 0) {
+            sort.append(" LIMIT ").append(limit);
+            if (offset > 0) {
+                sort.append(" OFFSET ").append(offset);
+            }
+        }
+        in.putExtra(Bridge.EXTRA_SORT, sort.toString());
         in.putExtra(Bridge.EXTRA_LIMIT, limit);
         String r = roundTrip(ctx, in, Bridge.TIMEOUT_MS);
         if (r == null || r.isEmpty()) {
@@ -139,6 +146,26 @@ public final class ModuleEngine implements Engine {
     public int delete(Context ctx, Target target, Filter filter) throws Exception {
         Intent in = baseIntent(target, Bridge.OP_DELETE);
         in.putExtra(Bridge.EXTRA_URI, target.uri);
+        String sel = filter.selection(target);
+        if (sel != null) {
+            in.putExtra(Bridge.EXTRA_SELECTION, sel);
+            in.putExtra(Bridge.EXTRA_SELECTION_ARGS, filter.args(target));
+        }
+        String r = roundTrip(ctx, in, Bridge.TIMEOUT_MS);
+        if (r == null || r.isEmpty()) {
+            throw new IllegalStateException("模块无应答");
+        }
+        if (!Json.isOk(r)) {
+            throw new IllegalStateException(Json.errorOf(r));
+        }
+        return Json.optInt(r, "count", 0);
+    }
+
+    @Override
+    public int update(Context ctx, Target target, ContentValues values, Filter filter) throws Exception {
+        Intent in = baseIntent(target, Bridge.OP_UPDATE);
+        in.putExtra(Bridge.EXTRA_URI, target.uri);
+        in.putExtra(Bridge.EXTRA_VALUES, toBundle(values));
         String sel = filter.selection(target);
         if (sel != null) {
             in.putExtra(Bridge.EXTRA_SELECTION, sel);

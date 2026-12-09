@@ -39,6 +39,10 @@ public final class OpResult {
         return new OpResult(true, engine, null, null, -1, count, note);
     }
 
+    public static OpResult updated(String engine, int count, String note) {
+        return new OpResult(true, engine, null, null, -1, count, note);
+    }
+
     public static OpResult fail(String error, String note) {
         return new OpResult(false, null, error, null, -1, 0, note);
     }

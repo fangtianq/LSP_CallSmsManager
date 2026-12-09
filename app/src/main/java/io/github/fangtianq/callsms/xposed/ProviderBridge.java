@@ -216,6 +216,16 @@ public final class ProviderBridge {
                 return Json.ok(o);
             }
 
+            if (Bridge.OP_UPDATE.equals(op)) {
+                // 和 delete 一样：模块进程用自己的 uid 调 provider 的 update，权限直接放行，
+                // 变更通知 / threads 表都由系统维护，比直接改 sqlite 安全。
+                ContentValues cv = fromBundle(in.getBundleExtra(Bridge.EXTRA_VALUES));
+                int n = cr.update(uri, cv, selection, selectionArgs);
+                JSONObject o = new JSONObject();
+                o.put("count", n);
+                return Json.ok(o);
+            }
+
             return Json.err("unknown op: " + op);
         } catch (Throwable t) {
             logErr("op_" + op + "_failed", t);

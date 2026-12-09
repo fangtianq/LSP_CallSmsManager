@@ -28,6 +28,7 @@ public final class Bridge {
     public static final String OP_QUERY = "query";
     public static final String OP_INSERT = "insert";
     public static final String OP_DELETE = "delete";
+    public static final String OP_UPDATE = "update";
 
     /** 单次回传的最大行数：有序广播结果是 Binder 传输，别把 1MB 撑爆 */
     public static final int MAX_ROWS = 200;

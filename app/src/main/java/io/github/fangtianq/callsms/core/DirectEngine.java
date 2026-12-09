@@ -48,11 +48,14 @@ public final class DirectEngine implements Engine {
     }
 
     @Override
-    public List<Map<String, String>> query(Context ctx, Target target, Filter filter, int limit) throws Exception {
+    public List<Map<String, String>> query(Context ctx, Target target, Filter filter, int limit, int offset) throws Exception {
         ContentResolver cr = ctx.getContentResolver();
         String sort = target.dateColumn + " DESC";
         if (limit > 0) {
             sort = sort + " LIMIT " + limit;
+            if (offset > 0) {
+                sort = sort + " OFFSET " + offset;
+            }
         }
         Cursor c = cr.query(Uri.parse(target.uri), null, filter.selection(target), filter.args(target), sort);
         if (c == null) {
@@ -90,6 +93,12 @@ public final class DirectEngine implements Engine {
     @Override
     public int delete(Context ctx, Target target, Filter filter) throws Exception {
         return ctx.getContentResolver().delete(Uri.parse(target.uri),
+                filter.selection(target), filter.args(target));
+    }
+
+    @Override
+    public int update(Context ctx, Target target, ContentValues values, Filter filter) throws Exception {
+        return ctx.getContentResolver().update(Uri.parse(target.uri), values,
                 filter.selection(target), filter.args(target));
     }
 }
