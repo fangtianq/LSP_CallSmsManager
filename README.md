@@ -43,9 +43,11 @@ Android 10+ 起，`WRITE_SMS` / `WRITE_CALL_LOG` 属于**受限权限**：
 
 > **在线出包**：推送 `v*` 形式的 tag（如 `v1.1.3`）会自动触发 GitHub Actions
 > 构建 release APK 并发布到 [Releases](../../releases)；也可在 Actions 页面手动
-> Run workflow 下载 APK。release 包默认用 debug 签名，可直接安装。
+> Run workflow 下载 APK。release 包统一用仓库内的固定 keystore（`keystore/ftq-callsms.jks`）签名，
+> 本地与 CI 产出的包签名一致，可直接覆盖升级。
 
-1. 安装 APK（debug 包用默认 debug 签名，后续升级要一直用同一签名）。
+1. 安装 APK（签名固定在 `keystore/ftq-callsms.jks`，SHA-1 `1D:22:C4:8A…`；
+   只要一直用仓库里的这个 keystore，后续版本都能覆盖安装）。
 2. 打开 **LSPosed** → 模块 → 启用「通话短信工具箱」。
 3. 点「作用域」，**只勾这两个**：
    - `com.android.providers.telephony`（短信）

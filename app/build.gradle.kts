@@ -2,6 +2,13 @@ plugins {
     id("com.android.application")
 }
 
+// 固定签名密钥：随仓库一起走，保证「本地打的包」和「CI 打的包」签名完全一致，
+// 否则每个 GitHub runner 各自生成一份 debug keystore，每次发版都得卸载重装。
+// 该 keystore 就是标准 debug key（alias/密码均为 android/androiddebugkey），
+// 有效期到 2056 年；不涉及正式发布密钥，公开无额外风险。
+// 文件缺失时（例如只 checkout 了部分源码）自动回退到 AGP 的 debug 签名。
+val fixedKeystore = rootProject.file("keystore/ftq-callsms.jks")
+
 android {
     namespace = "io.github.fangtianq.callsms"
     compileSdk = 34
@@ -14,15 +21,29 @@ android {
         versionName = "1.1.7"
     }
 
+    signingConfigs {
+        if (fixedKeystore.exists()) {
+            create("release") {
+                storeFile = fixedKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             // 模块靠 META-INF/xposed 元数据加载，保守起见先不开混淆；
             // 若开启，proguard-rules.pro 已备好 keep 规则。
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // 开源项目惯例：release 直接用 debug 签名（AGP 自动生成的本地 debug 密钥），
-            // 让 CI 出的包免配置密钥、可直接安装；要正式签名时再换成自己的 signingConfig。
-            signingConfig = signingConfigs.getByName("debug")
+            // 用仓库内的固定 keystore 签名；没有就退回 debug（仅本地临时构建会出现）
+            signingConfig = if (fixedKeystore.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
