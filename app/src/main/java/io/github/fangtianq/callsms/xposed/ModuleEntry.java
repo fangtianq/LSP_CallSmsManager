@@ -147,20 +147,16 @@ public final class ModuleEntry extends XposedModule {
     /**
      * 从 Application / ContentProvider 对象里取 Context 交给桥接器。
      *
-     * provider 和别的包共用进程时（telephony ↔ com.android.phone、contacts ↔ android.process.acore），
-     * currentApplication() 有可能是「宿主包」的 Application —— 它的包名不在 scope 里，
-     * 拿它注册的接收器同样会被 setPackage 过滤掉。这时要按「本进程真正承载的那个 provider 包」
-     * createPackageContext 再注册，才能保证接收器归属包 = provider 包。
+     * 关键（issue #1 二次，1.1.13 实测暴露）：
+     * AMS 给「动态注册的接收器」做 setPackage 过滤时，比的是接收器所在进程的**本尊包名**，
+     * 而不是注册时 context.getPackageName() 伪造出来的包名。短信 provider 跑在 com.android.phone
+     * 进程（sharedUserId android.uid.phone），本尊包是 com.android.phone。若用
+     * createPackageContext("com.android.providers.telephony") 注册，filter 记的仍是 com.android.phone，
+     * App 用 setPackage("...telephony") 发广播就永远投递不到 → 「短信 provider：NO」。
+     * 此前 1.1.6 里那条 `bridge_ready pkg=com.android.providers.contacts` 也是同一类错误的另一种表现。
      *
-     * 严重 bug（issue #1，1.1.6 仍在犯）：旧代码遍历 Target.values() 取第一个
-     * createPackageContext 成功的包，而 CALL(contacts) 排在 SMS(telephony) 前面，且
-     * createPackageContext 对「已安装的系统包」一律成功、跟它在不在本进程无关 ——
-     * 于是 com.android.phone（短信进程）里把接收器注册成了 com.android.providers.contacts，
-     * App 用 setPackage("com.android.providers.telephony") 发广播，AMS 按包名过滤 →
-     * 短信 provider 永远「无应答」。日志里 phone 进程的
-     * `bridge_ready ... pkg=com.android.providers.contacts` 就是铁证。
-     *
-     * 现在只认确定的唯一目标包，绝不遍历猜测。
+     * 所以现在：只用「进程本尊包」的 Context 注册 —— currentApplication() / attachInfo 给的本来就是它。
+     * 判定不出目标进程时宁可不注册，也绝不 createPackageContext 去猜。
      */
     private void installFrom(Object owner, String via) {
         try {
@@ -172,8 +168,6 @@ public final class ModuleEntry extends XposedModule {
                 base = (Context) owner;
             }
 
-            // 锁定本进程唯一正确的 provider 包：优先 onPackageReady 给的 scope 包，
-            // 其次用进程名映射（onModuleLoaded 最早到，attach_info 早于 package_ready 时靠它）
             Target mine = targetForThisProcess();
             if (mine == null) {
                 if (!ProviderBridge.isInstalled()) {
@@ -184,42 +178,44 @@ public final class ModuleEntry extends XposedModule {
                 return;
             }
 
-            // owner 本身就是 provider 自己的 Context（attach_info / callApplicationOnCreate）
-            if (mine.providerPackage.equals(base.getPackageName())) {
+            String basePkg = base.getPackageName();
+            // 本尊包 Context（currentApplication / attachInfo 正常都给这个），直接用
+            if (mine.bridgePackage.equals(basePkg)) {
                 ProviderBridge.install(this, base, via);
                 return;
             }
-            // owner 是宿主进程的 Application（com.android.phone / android.process.acore）
-            // 只为本进程的目标包建 Context，不再把别的 scope 包挨个试一遍
-            try {
-                Context c = base.createPackageContext(mine.providerPackage,
-                        Context.CONTEXT_IGNORE_SECURITY);
-                ProviderBridge.install(this, c, via + "+pkg_ctx");
-            } catch (Throwable t) {
-                log(Log.WARN, TAG, "install_pkg_ctx_failed want=" + mine.providerPackage
-                        + " base_pkg=" + base.getPackageName() + " via=" + via + " err=" + t);
+            // 极少数 ROM 下 currentApplication 给的是别的包（如宿主壳），按本尊包建一次 Context 兜底
+            if (!ProviderBridge.isInstalled()) {
+                try {
+                    Context c = base.createPackageContext(mine.bridgePackage,
+                            Context.CONTEXT_IGNORE_SECURITY);
+                    ProviderBridge.install(this, c, via + "+pkg_ctx");
+                } catch (Throwable t) {
+                    log(Log.WARN, TAG, "install_pkg_ctx_failed want=" + mine.bridgePackage
+                            + " base_pkg=" + basePkg + " via=" + via + " err=" + t);
+                }
             }
             if (!ProviderBridge.isInstalled()) {
-                log(Log.WARN, TAG, "install_skipped reason=target_pkg_context_failed want="
-                        + mine.providerPackage + " process=" + processName + " via=" + via);
+                log(Log.WARN, TAG, "install_skipped reason=ctx_package_mismatch want="
+                        + mine.bridgePackage + " base_pkg=" + basePkg
+                        + " process=" + processName + " via=" + via);
             }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "install_from_" + via + "_failed", t);
         }
     }
 
-    /** 本进程唯一承载的 provider；判定不出来返回 null（宁可不注册，也不注册到错误的包） */
+    /** 本进程唯一承载的 provider：优先进程名映射（最准），其次 scope 包；判不出返回 null */
     private Target targetForThisProcess() {
+        Target byProcess = Target.ofProcess(processName);
+        if (byProcess != null) {
+            return byProcess;
+        }
         if (Target.isScopePackage(scopePkg)) {
             for (Target t : Target.values()) {
                 if (t.providerPackage.equals(scopePkg)) {
                     return t;
                 }
-            }
-        }
-        for (Target t : Target.values()) {
-            if (t.providerProcess.equals(processName)) {
-                return t;
             }
         }
         return null;

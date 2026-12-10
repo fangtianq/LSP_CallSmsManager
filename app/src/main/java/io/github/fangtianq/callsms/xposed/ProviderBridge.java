@@ -51,10 +51,10 @@ public final class ProviderBridge {
             return false;
         }
         String pkg = ctx.getPackageName();
-        // 只认 provider 自己的 Context：换成 system context（包名 "android"）注册出来的接收器
-        // 归属包是 android，App 用 setPackage(provider 包) 发广播时会被 AMS 按包名过滤掉，
-        // 注册了也永远收不到 —— 与其静默失效，不如拒绝，等下一次拿到正确 Context 再装。
-        if (!Target.isScopePackage(pkg)) {
+        // 只认「进程本尊包」：短信是 com.android.phone、通话是 com.android.providers.contacts。
+        // 用 system context（包名 "android"）或 createPackageContext 合成的子包名注册，AMS 做
+        // setPackage 过滤时按进程本尊包名比，对不上 → 注册了也永远收不到（issue #1 二次）。
+        if (!Target.isKnownPackage(pkg)) {
             log("bridge_install_rejected reason=ctx_package_mismatch ctx_pkg=" + pkg
                     + " via=" + via + " pid=" + Process.myPid());
             return false;

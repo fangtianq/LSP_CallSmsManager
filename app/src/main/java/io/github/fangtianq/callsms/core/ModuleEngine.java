@@ -189,8 +189,11 @@ public final class ModuleEngine implements Engine {
 
     private static Intent baseIntent(Target target, String op) {
         Intent in = new Intent(Bridge.ACTION);
-        in.setPackage(target.providerPackage);
+        // 必须发给「进程本尊包」，否则 AMS 按 setPackage 过滤动态接收器时对不上（issue #1 二次）
+        in.setPackage(target.bridgePackage);
         in.putExtra(Bridge.EXTRA_OP, op);
+        // 附带目标标记，供接收器区分（同一进程理论上只有一个 provider，但多一层保险）
+        in.putExtra("target", target.name());
         return in;
     }
 

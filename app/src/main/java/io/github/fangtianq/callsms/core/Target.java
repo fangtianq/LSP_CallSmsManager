@@ -11,6 +11,7 @@ public enum Target {
             "通话记录",
             "com.android.providers.contacts",
             "android.process.acore",
+            "com.android.providers.contacts",
             "com.android.providers.contacts.CallLogProvider",
             "content://call_log/calls",
             "number",
@@ -23,6 +24,7 @@ public enum Target {
             "短信记录",
             "com.android.providers.telephony",
             "com.android.phone",
+            "com.android.phone",
             "com.android.providers.telephony.SmsProvider",
             "content://sms",
             "address",
@@ -32,7 +34,7 @@ public enum Target {
     );
 
     public final String label;
-    /** provider 所在包名，也是模块 scope 与广播 targetPackage */
+    /** provider 所在包名，也是模块 scope */
     public final String providerPackage;
     /**
      * provider 实际运行的进程名 —— 注意它和包名并不同名：
@@ -40,6 +42,16 @@ public enum Target {
      * ContactsProvider 在 android.process.acore。模块判断 scope 时绝不能用进程名比对（issue #2）。
      */
     public final String providerProcess;
+    /**
+     * 桥接接收器的注册包 / 广播投递包 —— 必须是「进程本尊包」，不能用 createPackageContext 合成。
+     *
+     * AMS 给动态接收器做 setPackage 过滤时，比的是接收器所在进程的本尊包名，而不是注册时
+     * context.getPackageName() 伪造出来的包名。短信 provider 跑在 com.android.phone 进程，
+     * 本尊包就是 com.android.phone —— 若用 createPackageContext("com.android.providers.telephony")
+     * 注册，filter 记的还是 com.android.phone，App 用 setPackage(telephony) 发就投递不到（issue #1 二次）。
+     * 这两个包与各自 provider 同 uid，注册接收器后 getContentResolver() 仍是本进程 uid，直接放行。
+     */
+    public final String bridgePackage;
     /** provider 实现类（仅用于日志/诊断） */
     public final String providerClass;
     public final String uri;
@@ -50,11 +62,13 @@ public enum Target {
     /** 正文列，通话记录没有 */
     public final String textColumn;
 
-    Target(String label, String providerPackage, String providerProcess, String providerClass, String uri,
+    Target(String label, String providerPackage, String providerProcess, String bridgePackage,
+           String providerClass, String uri,
            String numberColumn, String dateColumn, String typeColumn, String textColumn) {
         this.label = label;
         this.providerPackage = providerPackage;
         this.providerProcess = providerProcess;
+        this.bridgePackage = bridgePackage;
         this.providerClass = providerClass;
         this.uri = uri;
         this.numberColumn = numberColumn;
@@ -125,5 +139,30 @@ public enum Target {
             }
         }
         return false;
+    }
+
+    /** 该包是否可作为桥接注册包（进程本尊包，如 com.android.phone） */
+    public static boolean isBridgePackage(String pkg) {
+        for (Target t : values()) {
+            if (t.bridgePackage.equals(pkg)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 该包是 scope 包或桥接包都算「合法 Context」 */
+    public static boolean isKnownPackage(String pkg) {
+        return isScopePackage(pkg) || isBridgePackage(pkg);
+    }
+
+    /** 按进程名找唯一承载的 provider */
+    public static Target ofProcess(String processName) {
+        for (Target t : values()) {
+            if (t.providerProcess.equals(processName)) {
+                return t;
+            }
+        }
+        return null;
     }
 }
