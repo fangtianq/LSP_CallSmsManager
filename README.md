@@ -187,6 +187,10 @@ app/src/main/resources/META-INF/xposed/
 - **不做的事**：不 hook `system_server`、不 hook SystemUI、不改资源、不碰 `framework`。
   scope 出问题最多影响短信/通话两个 provider 进程，LSPosed 里关掉模块即可恢复。
 
+> 做 LSPosed 模块的通用经验（回调时序、进程名 ≠ 包名、广播桥接的 `setPackage` 语义、
+> `content` 命令的转义/行数/sub_id 坑、发版与签名、官方仓库 Release 排序）单独整理在
+> **[docs/lsposed-module-notes.md](docs/lsposed-module-notes.md)**，以后写别的模块可以直接当 checklist 用。
+
 ---
 
 ## 5. 已知限制 / 排错
@@ -196,7 +200,9 @@ app/src/main/resources/META-INF/xposed/
 | 自检里模块 ❌、提示「6s 内没有任何接收者应答」 | 1.1.5 及以前的时序 bug：provider 早在本模块 Hook 之前就 `attachInfo` 完了，接收器没注册 | 升级到 **1.1.6+** 并重启手机（或强停两个 provider 进程） |
 | LSPosed 日志里出现 `skip process=com.android.phone pkg=com.android.providers.telephony` | 1.1.5 及以前按「进程名 == 包名」判断 scope，可这两个 provider 跑在 `com.android.phone` / `android.process.acore` 里，直接被 skip（issue #2） | 同上，升级到 **1.1.6+** |
 | 自检里模块 ❌ | scope 没勾 / 勾了没重启进程 / 模块没启用 | 勾 scope → 重启手机 |
-| 只有通话 ✅、短信 ❌ | 只勾了一个包 | 两个都要勾 |
+| 只有通话 ✅、短信 ❌ | 1.1.13 及以前：短信进程里接收器注册成了 `com.android.providers.contacts`，且广播用子包名投递不到 `com.android.phone`（issue #1） | 升级到 **1.1.14+** 并重启手机；改完后自检里短信那行应是 `pkg=com.android.phone` |
+| 只有通话 ✅、短信 ❌（1.1.14 之后） | 只勾了一个 scope | 两个都要勾 |
+| 升级 APK 后修复没生效 | 模块代码跑在 provider 进程里，进程不重启还是旧代码 | 重启手机（或在 LSPosed 里重载模块 + `killall com.android.phone` / `killall android.process.acore`） |
 | 显示「通道 root」 | 模块没生效，走了 su 兜底 | 看自检；root 通道对正文含换行的短信解析不全 |
 | 写入报 `no such column: new/is_read/presentation` | 该 ROM 的 `calls` 表少了可选列 | 已做自动降级（去掉可选列重试一次） |
 | 写入报 `Permission Denial` | 走的是直连通道 | 说明模块没生效，属预期；修好模块即消失 |
