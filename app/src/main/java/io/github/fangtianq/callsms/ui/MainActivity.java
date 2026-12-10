@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
@@ -181,12 +182,62 @@ public final class MainActivity extends AppCompatActivity {
                 + "在 LSPosed 中激活本模块并勾选「通话记录 / 短信记录」作用域，"
                 + "即可直接读写系统库；没有模块时可用 root 兜底。\n\n"
                 + "数据只在本机处理，不上传。";
-        new AlertDialog.Builder(this)
+
+        LinearLayout box = Ui.box(this, true);
+        int pad = Ui.dp(this, 20);
+        box.setPadding(pad, Ui.dp(this, 14), pad, Ui.dp(this, 8));
+
+        TextView info = Ui.text(this, body, 13, Ui.TEXT, false);
+        info.setLineSpacing(Ui.dp(this, 3), 1f);
+        box.addView(info);
+
+        box.addView(Ui.spacer(this, 14));
+        box.addView(Ui.divider(this));
+        box.addView(Ui.spacer(this, 10));
+
+        // 三个入口：检查更新 / GitHub 源码主页 / LSPosed 模块主页
+        box.addView(fullButton("检查更新", Ui.PRIMARY, 0xFFE8F0FE, v -> {
+            dismissAbout();
+            checkUpdate();
+        }));
+        box.addView(Ui.spacer(this, 8));
+        box.addView(fullButton("GitHub 主页（源码 / 反馈）", Ui.TEXT, 0xFFF1F2F4,
+                v -> openUrl(UpdateChecker.GITHUB_HOME)));
+        box.addView(Ui.spacer(this, 8));
+        box.addView(fullButton("LSPosed 模块主页（下载）", Ui.TEXT, 0xFFF1F2F4,
+                v -> openUrl(UpdateChecker.MODULE_HOME)));
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        aboutDialog = new AlertDialog.Builder(this)
                 .setTitle("关于")
-                .setMessage(body)
-                .setPositiveButton("检查更新", (d, w) -> checkUpdate())
+                .setView(sv)
                 .setNegativeButton("关闭", null)
                 .show();
+    }
+
+    /** 供「检查更新」先关掉关于弹窗，避免两个弹窗叠在一起 */
+    private AlertDialog aboutDialog;
+
+    private void dismissAbout() {
+        if (aboutDialog != null && aboutDialog.isShowing()) {
+            aboutDialog.dismiss();
+        }
+        aboutDialog = null;
+    }
+
+    private Button fullButton(String label, int textColor, int bgColor, View.OnClickListener l) {
+        Button b = Ui.button(this, label, textColor, bgColor, l);
+        b.setLayoutParams(Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return b;
+    }
+
+    private void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Throwable t) {
+            Ui.toast(this, "打不开浏览器：" + t.getMessage());
+        }
     }
 
     private void checkUpdate() {

@@ -22,6 +22,9 @@ public final class UpdateChecker {
     public static final String MODULE_HOME =
             "https://modules.lsposed.org/module/io.github.fangtianq.callsms";
 
+    /** 源码仓库主页，「关于」里点 GitHub 跳这里 */
+    public static final String GITHUB_HOME = "https://github.com/fangtianq/LSP_CallSmsManager";
+
     private static final String LSP_INDEX =
             "https://modules.lsposed.org/module/io.github.fangtianq.callsms.json";
     private static final String GH_LATEST =
