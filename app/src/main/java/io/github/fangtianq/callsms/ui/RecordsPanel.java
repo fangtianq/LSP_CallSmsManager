@@ -2,6 +2,7 @@ package io.github.fangtianq.callsms.ui;
 
 import androidx.appcompat.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.app.ProgressDialog;
 import android.app.TimePickerDialog;
 import android.content.ContentValues;
 import android.content.Context;
@@ -253,10 +254,14 @@ public final class RecordsPanel extends LinearLayout {
         emptyView.setText("暂无记录\n（点「新增」造一条；点条目修改、长按删除）");
         emptyView.setVisibility(shown.isEmpty() ? VISIBLE : GONE);
         statusView.setTextColor(Ui.SUB);
-        String note = r.fallbackNote == null ? "" : "（备用通道：之前失败 " + r.fallbackNote + "）";
+        // 之前失败通道的详情只进日志：首屏 direct 必然因为没权限失败一次，
+        // 那是正常流程，不该以「报错」的样子糊在状态栏上（用户会以为功能坏了）。
+        if (r.fallbackNote != null) {
+            Logs.d("query 备用通道：" + r.fallbackNote);
+        }
         String cond = currentFilter.isEmpty() ? "" : " · 筛选：" + currentFilter.describe(target);
         statusView.setText("第 " + (page + 1) + " 页 · " + shown.size() + " 条"
-                + (hasNext ? " · 还有下一页" : "") + cond + " · 通道 " + engineLabel(r.engine) + note);
+                + (hasNext ? " · 还有下一页" : "") + cond + " · 通道 " + engineLabel(r.engine));
         updatePager();
     }
 
@@ -422,9 +427,29 @@ public final class RecordsPanel extends LinearLayout {
         });
     }
 
+    /** 写操作要过 root/模块通道，可能几秒没反应，给一个明确的进度弹窗 */
+    private ProgressDialog busy(String message) {
+        ProgressDialog d = new ProgressDialog(getContext());
+        d.setMessage(message);
+        d.setCancelable(false);
+        d.show();
+        return d;
+    }
+
+    private static void dismissBusy(ProgressDialog d) {
+        if (d != null && d.isShowing()) {
+            try {
+                d.dismiss();
+            } catch (Throwable ignored) {
+                // Activity 已销毁时 dismiss 可能抛异常，忽略即可
+            }
+        }
+    }
+
     private void doInsert(final ContentValues full, final ContentValues minimal) {
         statusView.setTextColor(Ui.SUB);
         statusView.setText("写入中…");
+        final ProgressDialog busy = busy("正在写入，请稍候…");
         io.execute(new Runnable() {
             @Override
             public void run() {
@@ -438,6 +463,7 @@ public final class RecordsPanel extends LinearLayout {
                 main.post(new Runnable() {
                     @Override
                     public void run() {
+                        dismissBusy(busy);
                         if (fr.ok) {
                             Ui.toast(getContext(), "已写入（通道 " + engineLabel(fr.engine) + "）");
                         } else {
@@ -562,6 +588,7 @@ public final class RecordsPanel extends LinearLayout {
     private void doUpdate(final ContentValues values, final Filter filter) {
         statusView.setTextColor(Ui.SUB);
         statusView.setText("修改中…");
+        final ProgressDialog busy = busy("正在修改，请稍候…");
         io.execute(new Runnable() {
             @Override
             public void run() {
@@ -569,6 +596,7 @@ public final class RecordsPanel extends LinearLayout {
                 main.post(new Runnable() {
                     @Override
                     public void run() {
+                        dismissBusy(busy);
                         if (r.ok) {
                             Ui.toast(getContext(), "已修改 " + r.count + " 条（通道 " + engineLabel(r.engine) + "）");
                         } else {
@@ -827,6 +855,7 @@ public final class RecordsPanel extends LinearLayout {
     private void doDelete(final Filter f) {
         statusView.setTextColor(Ui.SUB);
         statusView.setText("删除中…");
+        final ProgressDialog busy = busy("正在删除，请稍候…");
         io.execute(new Runnable() {
             @Override
             public void run() {
@@ -834,6 +863,7 @@ public final class RecordsPanel extends LinearLayout {
                 main.post(new Runnable() {
                     @Override
                     public void run() {
+                        dismissBusy(busy);
                         if (r.ok) {
                             statusView.setTextColor(Ui.SUB);
                             statusView.setText("已删除 " + r.count + " 条 · 通道 " + engineLabel(r.engine));

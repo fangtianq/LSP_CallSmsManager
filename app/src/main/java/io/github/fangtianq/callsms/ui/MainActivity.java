@@ -4,8 +4,10 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.app.ProgressDialog;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -22,12 +24,14 @@ import androidx.appcompat.app.AppCompatActivity;
 import java.util.EnumMap;
 import java.util.Map;
 
+import io.github.fangtianq.callsms.BuildConfig;
 import io.github.fangtianq.callsms.core.DirectEngine;
 import io.github.fangtianq.callsms.core.Json;
 import io.github.fangtianq.callsms.core.Logs;
 import io.github.fangtianq.callsms.core.ModuleEngine;
 import io.github.fangtianq.callsms.core.Shell;
 import io.github.fangtianq.callsms.core.Target;
+import io.github.fangtianq.callsms.core.UpdateChecker;
 
 public final class MainActivity extends AppCompatActivity {
 
@@ -68,12 +72,16 @@ public final class MainActivity extends AppCompatActivity {
             @Override
             public void onClick(View v) {
                 PopupMenu pm = new PopupMenu(MainActivity.this, v);
+                pm.getMenu().add("关于");
                 pm.getMenu().add("配置");
                 pm.getMenu().add("日志");
                 pm.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
                     @Override
                     public boolean onMenuItemClick(android.view.MenuItem item) {
-                        if ("配置".equals(item.getTitle())) {
+                        CharSequence t = item.getTitle();
+                        if ("关于".equals(t)) {
+                            showAbout();
+                        } else if ("配置".equals(t)) {
                             openSetup();
                         } else {
                             showText("运行日志", Logs.dump());
@@ -162,6 +170,76 @@ public final class MainActivity extends AppCompatActivity {
 
     private void openSetup() {
         startActivity(new Intent(this, SetupActivity.class));
+    }
+
+    // ---------------------------------------------------------------- 关于 / 检查更新
+
+    private void showAbout() {
+        String body = "通话短信工具箱 v" + BuildConfig.VERSION_NAME
+                + "（" + BuildConfig.VERSION_CODE + "）\n"
+                + "包名：" + getPackageName() + "\n\n"
+                + "在 LSPosed 中激活本模块并勾选「通话记录 / 短信记录」作用域，"
+                + "即可直接读写系统库；没有模块时可用 root 兜底。\n\n"
+                + "数据只在本机处理，不上传。";
+        new AlertDialog.Builder(this)
+                .setTitle("关于")
+                .setMessage(body)
+                .setPositiveButton("检查更新", (d, w) -> checkUpdate())
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void checkUpdate() {
+        final ProgressDialog pd = new ProgressDialog(this);
+        pd.setMessage("正在检查更新…");
+        pd.setCancelable(false);
+        pd.show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final UpdateChecker.Result r = UpdateChecker.check(BuildConfig.VERSION_NAME);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (pd.isShowing()) {
+                            pd.dismiss();
+                        }
+                        showUpdateResult(r);
+                    }
+                });
+            }
+        }, "ftq-update").start();
+    }
+
+    private void showUpdateResult(UpdateChecker.Result r) {
+        if (r == null || r.latest == null) {
+            Ui.toast(this, "检查失败：" + (r == null ? "未知原因" : r.error));
+            return;
+        }
+        if (!r.newer) {
+            new AlertDialog.Builder(this)
+                    .setTitle("已是最新版本")
+                    .setMessage("当前 v" + BuildConfig.VERSION_NAME
+                            + "，模块仓库最新 v" + r.latest + "。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("发现新版本")
+                .setMessage("当前 v" + BuildConfig.VERSION_NAME + "，最新 v" + r.latest
+                        + "。\n\n到 LSPosed 模块主页下载安装包？")
+                .setPositiveButton("去下载", (d, w) -> openModuleHome())
+                .setNegativeButton("稍后", null)
+                .show();
+    }
+
+    private void openModuleHome() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.MODULE_HOME)));
+        } catch (Throwable t) {
+            Ui.toast(this, "打不开浏览器：" + t.getMessage());
+        }
     }
 
     /**

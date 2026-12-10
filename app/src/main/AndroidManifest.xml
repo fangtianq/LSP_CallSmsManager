@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 「关于 → 检查更新」需要联网读版本索引 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!--
       直连引擎用的权限。注意：
       WRITE_SMS / WRITE_CALL_LOG 在 Android 10+ 属于受限权限，
